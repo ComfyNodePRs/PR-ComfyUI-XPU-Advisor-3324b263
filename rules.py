@@ -8,8 +8,9 @@ import json
 import os
 import re
 import sys
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 
 DEFAULT_RULES_PATH = Path(__file__).with_name("rules.json")
@@ -176,6 +177,243 @@ def _read_windows_shared_vram_mb() -> float | None:
             pdh.PdhCloseQuery(query)
     except Exception:
         return None
+
+
+class _WindowsGpuEngineSampler:
+    """Persistent Windows PDH sampler for per-process GPU Copy vs Compute/3D utilization."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pdh: Any = None
+        self._query: Any = None
+        self._counter: Any = None
+        self._primed = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def _close_locked(self) -> None:
+        if self._pdh is not None and self._query is not None:
+            try:
+                self._pdh.PdhCloseQuery(self._query)
+            except Exception:
+                pass
+        self._query = None
+        self._counter = None
+        self._primed = False
+
+    def read(self) -> dict[str, float] | None:
+        if sys.platform != "win32":
+            return None
+        with self._lock:
+            try:
+                from ctypes import wintypes
+
+                class _PdhCounterItemW(ctypes.Structure):
+                    _fields_ = [
+                        ("szName", wintypes.LPWSTR),
+                        ("status", wintypes.DWORD),
+                        ("val", ctypes.c_double),
+                    ]
+
+                if self._pdh is None:
+                    self._pdh = ctypes.WinDLL("pdh")
+                pdh = self._pdh
+
+                if self._query is None:
+                    query = wintypes.HANDLE()
+                    counter = wintypes.HANDLE()
+                    if pdh.PdhOpenQueryW(None, 0, ctypes.byref(query)) != 0:
+                        return None
+                    counter_path = rf"\GPU Engine(pid_{os.getpid()}_*)\Utilization Percentage"
+                    if pdh.PdhAddEnglishCounterW(query, counter_path, 0, ctypes.byref(counter)) != 0:
+                        pdh.PdhCloseQuery(query)
+                        return None
+                    self._query = query
+                    self._counter = counter
+                    self._primed = False
+
+                if pdh.PdhCollectQueryData(self._query) != 0:
+                    self._close_locked()
+                    return None
+
+                if not self._primed:
+                    self._primed = True
+                    return None
+
+                sz = wintypes.DWORD(0)
+                cnt = wintypes.DWORD(0)
+                pdh.PdhGetFormattedCounterArrayW(
+                    self._counter, 0x200, ctypes.byref(sz), ctypes.byref(cnt), None
+                )
+                if sz.value == 0:
+                    return None
+                buf = (ctypes.c_byte * sz.value)()
+                if pdh.PdhGetFormattedCounterArrayW(
+                    self._counter, 0x200, ctypes.byref(sz), ctypes.byref(cnt), buf
+                ) != 0:
+                    self._close_locked()
+                    return None
+
+                arr = ctypes.cast(buf, ctypes.POINTER(_PdhCounterItemW))
+                copy_peak = 0.0
+                compute_peak = 0.0
+                found_any = False
+                for i in range(cnt.value):
+                    if arr[i].status not in (0, 1):
+                        continue
+                    name = str(arr[i].szName or "")
+                    val = max(0.0, min(100.0, float(arr[i].val)))
+                    lower = name.lower()
+                    if "engtype_copy" in lower:
+                        found_any = True
+                        if val > copy_peak:
+                            copy_peak = val
+                    elif "engtype_compute" in lower or "engtype_3d" in lower:
+                        found_any = True
+                        if val > compute_peak:
+                            compute_peak = val
+
+                if not found_any:
+                    return None
+                return {
+                    "copy_pct": round(copy_peak, 1),
+                    "compute_pct": round(compute_peak, 1),
+                }
+            except Exception:
+                self._close_locked()
+                return None
+
+
+_GPU_ENGINE_SAMPLER = _WindowsGpuEngineSampler()
+
+
+def _read_windows_gpu_engine_utilization() -> dict[str, float] | None:
+    """Read per-process Windows GPU Copy vs Compute/3D utilization percentages via PDH."""
+    return _GPU_ENGINE_SAMPLER.read()
+
+
+def read_aimdo_runtime_stats() -> dict[str, Any] | None:
+    """Read optional AIMDO VMM counters and VRAM accounting totals safely."""
+    control = sys.modules.get("comfy_aimdo.control")
+    if control is None:
+        try:
+            import comfy_aimdo.control as control  # noqa: WPS433
+        except Exception:
+            control = None
+    if control is None:
+        return None
+
+    model_vbar = sys.modules.get("comfy_aimdo.model_vbar")
+    if model_vbar is None:
+        try:
+            import comfy_aimdo.model_vbar as model_vbar  # noqa: WPS433
+        except Exception:
+            model_vbar = None
+
+    result: dict[str, Any] = {}
+
+    get_total = getattr(control, "get_total_vram_usage", None)
+    if callable(get_total):
+        try:
+            total_b = get_total()
+            if isinstance(total_b, (int, float)) and total_b >= 0:
+                result["aimdo_total_vram_mb"] = round(float(total_b) / (1024 * 1024), 1)
+        except Exception:
+            pass
+
+    vbars_fn = getattr(model_vbar, "vbars_analyze", None) if model_vbar is not None else None
+    if callable(vbars_fn):
+        try:
+            vbar_b = vbars_fn()
+            if isinstance(vbar_b, (int, float)) and vbar_b >= 0:
+                result["aimdo_vbar_resident_mb"] = round(float(vbar_b) / (1024 * 1024), 1)
+        except Exception:
+            pass
+
+    get_vmm = getattr(control, "get_xpu_vmm_stats", None)
+    if callable(get_vmm):
+        try:
+            raw_vmm = get_vmm()
+            if isinstance(raw_vmm, dict) and raw_vmm:
+                result["vmm_stats"] = {
+                    "map_bytes": int(raw_vmm.get("map_bytes", 0)),
+                    "unmap_bytes": int(raw_vmm.get("unmap_bytes", 0)),
+                    "physical_release_calls": int(raw_vmm.get("physical_release_calls", 0)),
+                    "map_calls": int(raw_vmm.get("map_calls", 0)),
+                    "unmap_calls": int(raw_vmm.get("unmap_calls", 0)),
+                }
+        except Exception:
+            pass
+
+    return result or None
+
+
+def collect_runtime_telemetry(timestamp: float | None = None) -> dict[str, Any]:
+    """Collect a lightweight runtime telemetry sample for active execution monitoring."""
+    sample: dict[str, Any] = {
+        "timestamp": timestamp,
+        "platform": sys.platform,
+        "xpu_available": False,
+        "total_vram_mb": None,
+        "free_vram_mb": None,
+        "free_vram_ratio": None,
+        "reserved_vram_mb": None,
+        "shared_vram_mb": None,
+        "dynamic_vram_enabled": False,
+        "reserve_vram_gb": None,
+        "gpu_copy_pct": None,
+        "gpu_compute_pct": None,
+        "aimdo_total_vram_mb": None,
+        "aimdo_vbar_resident_mb": None,
+        "vmm_stats": None,
+    }
+
+    cli_args = sys.modules.get("comfy.cli_args")
+    args = getattr(cli_args, "args", None)
+    if args is not None:
+        sample["dynamic_vram_enabled"] = bool(getattr(args, "enable_dynamic_vram", False))
+        raw_reserve = getattr(args, "reserve_vram", None)
+        sample["reserve_vram_gb"] = float(raw_reserve) if raw_reserve is not None else None
+
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        try:
+            import torch as torch_mod  # noqa: WPS433
+        except Exception:
+            torch_mod = None
+
+    if torch_mod is not None:
+        xpu = getattr(torch_mod, "xpu", None)
+        try:
+            xpu_ok = bool(xpu is not None and xpu.is_available())
+        except Exception:
+            xpu_ok = False
+        sample["xpu_available"] = xpu_ok
+        if xpu_ok:
+            try:
+                idx = xpu.current_device()
+                free_b, total_b = xpu.mem_get_info(idx)
+                sample["free_vram_mb"] = round(free_b / (1024 * 1024), 1)
+                sample["total_vram_mb"] = round(total_b / (1024 * 1024), 1)
+                if total_b > 0:
+                    sample["free_vram_ratio"] = round(free_b / total_b, 4)
+                sample["reserved_vram_mb"] = round(xpu.memory_reserved(idx) / (1024 * 1024), 1)
+            except Exception:
+                pass
+            sample["shared_vram_mb"] = _read_windows_shared_vram_mb()
+            gpu_util = _read_windows_gpu_engine_utilization()
+            if gpu_util is not None:
+                sample["gpu_copy_pct"] = gpu_util["copy_pct"]
+                sample["gpu_compute_pct"] = gpu_util["compute_pct"]
+            aimdo_stats = read_aimdo_runtime_stats()
+            if aimdo_stats is not None:
+                sample["aimdo_total_vram_mb"] = aimdo_stats.get("aimdo_total_vram_mb")
+                sample["aimdo_vbar_resident_mb"] = aimdo_stats.get("aimdo_vbar_resident_mb")
+                sample["vmm_stats"] = aimdo_stats.get("vmm_stats")
+
+    return sample
 
 
 def collect_environment(custom_nodes_dirs: list[Path] | None = None) -> dict[str, Any]:
@@ -575,4 +813,186 @@ def evaluate_workflow(
             finding["target_object"] = target_obj
             findings.append(finding)
 
+    return findings
+
+
+def _compute_vmm_window_metrics(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Compute VMM map/unmap churn rates across consecutive samples in the rolling window."""
+    intervals: list[tuple[float, float, float, float, bool]] = []
+    for prev, curr in zip(samples, samples[1:]):
+        prev_vmm = prev.get("vmm_stats")
+        curr_vmm = curr.get("vmm_stats")
+        t0 = prev.get("timestamp")
+        t1 = curr.get("timestamp")
+        if not isinstance(prev_vmm, dict) or not isinstance(curr_vmm, dict):
+            continue
+        if t0 is None or t1 is None:
+            continue
+        dt = float(t1) - float(t0)
+        if dt < 0.5:
+            continue
+
+        d_map = max(0, int(curr_vmm.get("map_bytes", 0)) - int(prev_vmm.get("map_bytes", 0)))
+        d_unmap = max(0, int(curr_vmm.get("unmap_bytes", 0)) - int(prev_vmm.get("unmap_bytes", 0)))
+        d_rel = max(
+            0,
+            int(curr_vmm.get("physical_release_calls", 0))
+            - int(prev_vmm.get("physical_release_calls", 0)),
+        )
+        map_mb_s = (d_map / (1024 * 1024)) / dt
+        unmap_mb_s = (d_unmap / (1024 * 1024)) / dt
+        churn_mb_s = map_mb_s + unmap_mb_s
+        rel_s = d_rel / dt
+        is_thrash = unmap_mb_s >= 64.0 and (map_mb_s >= 64.0 or rel_s >= 0.5) and churn_mb_s >= 192.0
+        intervals.append((map_mb_s, unmap_mb_s, churn_mb_s, rel_s, is_thrash))
+
+    if not intervals:
+        return {
+            "vmm_map_mb_s": None,
+            "vmm_unmap_mb_s": None,
+            "vmm_churn_mb_s": None,
+            "vmm_release_rate_s": None,
+            "vmm_thrashing_active": False,
+        }
+
+    recent = intervals[-4:]
+    latest_map, latest_unmap, latest_churn, latest_rel, _ = recent[-1]
+    thrash_hits = sum(1 for item in recent if item[4])
+    return {
+        "vmm_map_mb_s": round(latest_map, 1),
+        "vmm_unmap_mb_s": round(latest_unmap, 1),
+        "vmm_churn_mb_s": round(latest_churn, 1),
+        "vmm_release_rate_s": round(latest_rel, 2),
+        "vmm_thrashing_active": thrash_hits >= 2,
+    }
+
+
+def _compute_copy_compute_metrics(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Detect sustained PDH Copy activity paired with low or sawtooth Compute utilization."""
+    pairs = [
+        (float(s["gpu_copy_pct"]), float(s["gpu_compute_pct"]))
+        for s in samples[-4:]
+        if s.get("gpu_copy_pct") is not None and s.get("gpu_compute_pct") is not None
+    ]
+    if len(pairs) < 3:
+        latest = samples[-1]
+        return {
+            "gpu_copy_pct": latest.get("gpu_copy_pct"),
+            "gpu_compute_pct": latest.get("gpu_compute_pct"),
+            "avg_copy_pct": None,
+            "avg_compute_pct": None,
+            "copy_compute_thrashing": False,
+        }
+
+    copies = [c for c, _ in pairs]
+    computes = [g for _, g in pairs]
+    avg_copy = round(sum(copies) / len(copies), 1)
+    avg_compute = round(sum(computes) / len(computes), 1)
+    min_compute = min(computes)
+    max_compute = max(computes)
+
+    high_copy_count = sum(1 for c in copies if c >= 25.0)
+    low_compute = avg_compute <= 45.0
+    compute_sawtooth = (max_compute - min_compute >= 35.0) and (min_compute <= 25.0)
+    copy_dominates = (avg_copy >= 20.0) and (avg_copy > avg_compute)
+
+    return {
+        "gpu_copy_pct": round(copies[-1], 1),
+        "gpu_compute_pct": round(computes[-1], 1),
+        "avg_copy_pct": avg_copy,
+        "avg_compute_pct": avg_compute,
+        "copy_compute_thrashing": (
+            high_copy_count >= 2 and (low_compute or compute_sawtooth or copy_dominates)
+        ),
+    }
+
+
+def _compute_aimdo_budget_metrics(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Check whether AIMDO total VRAM usage exceeds torch_reserved + vbar_resident by a wide margin."""
+    latest = samples[-1]
+    gaps: list[tuple[float, float, float]] = []
+    for s in samples[-2:]:
+        aimdo_total = s.get("aimdo_total_vram_mb")
+        reserved = s.get("reserved_vram_mb")
+        vbar = s.get("aimdo_vbar_resident_mb")
+        total_vram = s.get("total_vram_mb")
+        if aimdo_total is None or reserved is None or vbar is None or not total_vram:
+            continue
+        expected = round(float(reserved) + float(vbar), 1)
+        untracked = round(max(0.0, float(aimdo_total) - expected), 1)
+        gap_ratio = round(untracked / float(total_vram), 4)
+        gaps.append((expected, untracked, gap_ratio))
+
+    if not gaps:
+        return {
+            "aimdo_total_vram_mb": latest.get("aimdo_total_vram_mb"),
+            "aimdo_vbar_resident_mb": latest.get("aimdo_vbar_resident_mb"),
+            "expected_vram_mb": None,
+            "aimdo_untracked_mb": None,
+            "aimdo_gap_ratio": None,
+            "aimdo_budget_mismatch": False,
+        }
+
+    expected, untracked, gap_ratio = gaps[-1]
+    sustained_mismatch = len(gaps) >= 2 and all(g[1] >= 2048.0 and g[2] >= 0.10 for g in gaps)
+    return {
+        "aimdo_total_vram_mb": latest.get("aimdo_total_vram_mb"),
+        "aimdo_vbar_resident_mb": latest.get("aimdo_vbar_resident_mb"),
+        "expected_vram_mb": expected,
+        "aimdo_untracked_mb": untracked,
+        "aimdo_gap_ratio": gap_ratio,
+        "aimdo_budget_mismatch": sustained_mismatch,
+    }
+
+
+def compute_runtime_metrics(samples: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Derive windowed PCIe Copy/Compute and VMM thrashing metrics from runtime samples."""
+    if not samples:
+        return {}
+    latest = dict(samples[-1])
+    free_ratio = latest.get("free_vram_ratio")
+    if free_ratio is None and latest.get("free_vram_mb") is not None and latest.get("total_vram_mb"):
+        total_mb = float(latest["total_vram_mb"])
+        if total_mb > 0:
+            free_ratio = round(float(latest["free_vram_mb"]) / total_mb, 4)
+            latest["free_vram_ratio"] = free_ratio
+
+    latest["free_vram_pct"] = round(float(free_ratio) * 100.0, 1) if free_ratio is not None else None
+    vmm_metrics = _compute_vmm_window_metrics(samples)
+    copy_metrics = _compute_copy_compute_metrics(samples)
+    budget_metrics = _compute_aimdo_budget_metrics(samples)
+
+    merged = {
+        **latest,
+        **vmm_metrics,
+        **copy_metrics,
+        **budget_metrics,
+    }
+    merged["streaming_pressure_active"] = bool(
+        merged.get("vmm_thrashing_active") or merged.get("copy_compute_thrashing")
+    )
+    return merged
+
+
+def evaluate_runtime(
+    runtime_snapshot: dict[str, Any],
+    rules: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Evaluate all ``scope == 'runtime'`` rules against derived runtime metrics."""
+    if not runtime_snapshot:
+        return []
+    findings: list[dict[str, Any]] = []
+    seen_groups: set[str] = set()
+    for rule in rules:
+        if rule.get("scope") != "runtime":
+            continue
+        group = rule.get("exclusive_group")
+        if group and group in seen_groups:
+            continue
+        if conditions_match(rule.get("when", {}), runtime_snapshot):
+            if group:
+                seen_groups.add(group)
+            finding = render_finding(rule, runtime_snapshot)
+            finding["cooldown_seconds"] = float(rule.get("cooldown_seconds", 120))
+            findings.append(finding)
     return findings

@@ -73,6 +73,7 @@ def register_routes(advisor=None) -> bool:
             count = target.reload_rules()
             return web.json_response({"reloaded": count, **target.get_snapshot()})
 
+        target.start_runtime_monitor()
         return True
     except Exception:
         return False

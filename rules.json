@@ -10,8 +10,8 @@
       "when": {
         "xpu_available": false
       },
-      "title": "Intel XPU unavailable in PyTorch",
-      "tip": "PyTorch XPU is not available (torch={torch_version}). Install a PyTorch XPU build (e.g., torch==2.13.0+xpu on Python 3.13) and check your Intel Arc GPU driver/runtime."
+      "title": "Intel Arc GPU (XPU) not detected by PyTorch",
+      "tip": "PyTorch cannot see your Intel Arc GPU (detected torch={torch_version}). Install a PyTorch XPU build (for example, torch==2.13.0+xpu on Python 3.13) and make sure your Intel Arc graphics driver is up to date."
     },
     {
       "id": "env_torch_version_mismatch",
@@ -24,8 +24,8 @@
         "xpu_available": true,
         "torch_version": { "not_prefix": "2.13.0+xpu" }
       },
-      "title": "PyTorch version differs from 2.13.0+xpu",
-      "tip": "Detected torch=={torch_version} (Python {python_version}). Prebuilt Windows binaries for ComfyUI-Intel-Arc-XPU require Python 3.13 + torch==2.13.0+xpu."
+      "title": "PyTorch version ({torch_version}) does not match 2.13.0+xpu",
+      "tip": "Detected torch=={torch_version} on Python {python_version}. The prebuilt Windows acceleration packages for ComfyUI-Intel-Arc-XPU require Python 3.13 with torch==2.13.0+xpu. Update PyTorch to 2.13.0+xpu so native XPU speedups can load."
     },
     {
       "id": "env_conflicting_xpu_backend",
@@ -35,8 +35,8 @@
       "when": {
         "has_legacy_xpu_backend": true
       },
-      "title": "Conflicting extension detected (comfyui-xpu-backend)",
-      "tip": "custom_nodes/comfyui-xpu-backend can conflict with OmniXPU / ComfyUI-Intel-Arc-XPU. Remove or disable the legacy extension and restart ComfyUI."
+      "title": "Conflicting extension found: comfyui-xpu-backend",
+      "tip": "The older custom_nodes/comfyui-xpu-backend extension conflicts with ComfyUI-Intel-Arc-XPU. Remove or disable comfyui-xpu-backend, then restart ComfyUI."
     },
     {
       "id": "env_missing_omnixpu_extension",
@@ -49,8 +49,8 @@
         "omnixpu_extension_present": false,
         "omni_kernel_version": { "is_null": true }
       },
-      "title": "Running ComfyUI without native XPU acceleration",
-      "tip": "Install OmniXPU (https://github.com/intel/llm-scaler/tree/main/omni on Linux or https://github.com/wildersa/ComfyUI-Intel-Arc-XPU on Windows) to enable native SYCL/oneDNN kernels, comfy-kitchen XPU backend (INT8/FP8/ConvRot), and DynamicVRAM."
+      "title": "Intel Arc acceleration pack is not installed",
+      "tip": "ComfyUI is running without Intel Arc native speedups, so generation will be slower and INT8 models will not run at full speed. Install ComfyUI-Intel-Arc-XPU on Windows (https://github.com/wildersa/ComfyUI-Intel-Arc-XPU) or OmniXPU on Linux (https://github.com/intel/llm-scaler/tree/main/omni) to unlock faster kernels, INT8 support, and DynamicVRAM."
     },
     {
       "id": "env_missing_omni_kernel",
@@ -63,8 +63,8 @@
         "omnixpu_extension_present": true,
         "omni_kernel_version": { "is_null": true }
       },
-      "title": "Native XPU binaries (omni_xpu_kernel) are not installed yet",
-      "tip": "The OmniXPU Python extension is present, but omni_xpu_kernel is missing from this Python environment. Complete binary setup for your platform (install.ps1 / install.py on Windows, or intel/llm-scaler omni stack on Linux)."
+      "title": "Intel Arc native speedups (omni_xpu_kernel) are not installed yet",
+      "tip": "The extension is present, but its fast native GPU package (omni_xpu_kernel) is missing from this Python environment, so models will run slower. Complete the setup for your OS (run install.ps1 or install.py from https://github.com/wildersa/ComfyUI-Intel-Arc-XPU on Windows, or install the intel/llm-scaler OmniXPU stack on Linux) and restart ComfyUI."
     },
     {
       "id": "env_kitchen_xpu_unavailable",
@@ -76,8 +76,8 @@
         "xpu_available": true,
         "kitchen_xpu_available": false
       },
-      "title": "comfy_kitchen XPU backend is inactive",
-      "tip": "omni_xpu_kernel is present, but comfy_kitchen's 'xpu' backend is unavailable or disabled. Native INT8/W4A8/ConvRot kernels will fall back to slower PyTorch execution; check comfy-kitchen-xpu-runtime and startup logs."
+      "title": "Fast Intel Arc quantized ops (comfy_kitchen XPU) are inactive",
+      "tip": "Native XPU kernels are installed, but comfy_kitchen's XPU backend is unavailable or disabled, so quantized models (INT8/ConvRot) will fall back to slower PyTorch code. Install or repair comfy-kitchen-xpu-runtime (via https://github.com/wildersa/ComfyUI-Intel-Arc-XPU on Windows) and check the startup logs."
     },
     {
       "id": "env_dynamic_vram_disabled",
@@ -88,8 +88,22 @@
         "xpu_available": true,
         "dynamic_vram_enabled": false
       },
-      "title": "DynamicVRAM is disabled",
-      "tip": "For heavy/video workflows that exceed free VRAM, add --enable-dynamic-vram to ComfyUI launch arguments."
+      "title": "DynamicVRAM is turned off",
+      "tip": "Large image or video models that exceed your GPU memory can crash with Out of Memory errors or spill into slow system RAM. Add --enable-dynamic-vram to your ComfyUI startup flags so ComfyUI can stream weights cleanly."
+    },
+    {
+      "id": "env_win_no_reserve_vram",
+      "scope": "env",
+      "severity": "info",
+      "toast": false,
+      "when": {
+        "platform": "win32",
+        "xpu_available": true,
+        "dynamic_vram_enabled": true,
+        "reserve_vram_gb": { "is_null": true }
+      },
+      "title": "No --reserve-vram buffer set on Windows",
+      "tip": "DynamicVRAM is enabled without a VRAM safety buffer, so Windows or display apps can push ComfyUI into slow system RAM or Out of Memory when VRAM is nearly full. Add --reserve-vram 1 if this GPU is compute-only (dedicated/headless), or --reserve-vram 2 if a monitor is plugged into it."
     },
     {
       "id": "env_vram_headroom_tight",
@@ -102,8 +116,8 @@
         "free_vram_ratio": { "lt": 0.08 },
         "reserve_vram_gb": { "is_null": true }
       },
-      "title": "Free XPU VRAM below 8% ({free_vram_mb} MB / {total_vram_mb} MB)",
-      "tip": "XPU memory headroom is tight with DynamicVRAM disabled. Enable --enable-dynamic-vram (or add --reserve-vram 2 if you hit OOM during VAE/sampling)."
+      "title": "GPU VRAM is nearly full ({free_vram_mb} MB / {total_vram_mb} MB free)",
+      "tip": "Less than 8% of GPU memory is free with DynamicVRAM off, which risks Out of Memory crashes during sampling or VAE decoding. Add --enable-dynamic-vram (plus --reserve-vram 1 for a dedicated GPU or --reserve-vram 2 if connected to a display) to your startup flags."
     },
     {
       "id": "env_shared_vram_spill_no_dyn",
@@ -117,8 +131,8 @@
         "dynamic_vram_enabled": false,
         "shared_vram_mb": { "gte": 768 }
       },
-      "title": "Windows Shared GPU Memory spike ({shared_vram_mb} MB)",
-      "tip": "ComfyUI overflowed dedicated XPU VRAM into system RAM over PCIe (WDDM shared memory), which can severely slow down sampling. Enable --enable-dynamic-vram in ComfyUI launch arguments."
+      "title": "Windows spilled GPU memory into slow system RAM ({shared_vram_mb} MB)",
+      "tip": "ComfyUI ran out of fast GPU VRAM and Windows moved data into slow system RAM, which causes major slowdowns. Add --enable-dynamic-vram to your ComfyUI startup flags so ComfyUI manages memory instead of Windows."
     },
     {
       "id": "env_shared_vram_spill_dyn",
@@ -132,8 +146,8 @@
         "dynamic_vram_enabled": true,
         "shared_vram_mb": { "gte": 768 }
       },
-      "title": "Windows Shared GPU Memory spike ({shared_vram_mb} MB)",
-      "tip": "Dedicated XPU VRAM spilled into WDDM Shared GPU Memory even with DynamicVRAM active. Try adding --reserve-vram 2 (or 4 for heavy video) or using smaller int8_convrot weights."
+      "title": "Windows spilled GPU memory into slow system RAM ({shared_vram_mb} MB)",
+      "tip": "ComfyUI exceeded fast GPU VRAM and Windows moved data into slow system RAM, which causes major slowdowns. Add --reserve-vram 1 (dedicated GPU) or --reserve-vram 2 (display GPU, or 4 for heavy video) to your startup flags, or switch to smaller int8_convrot weights."
     },
     {
       "id": "env_disable_pinned_memory",
@@ -145,8 +159,8 @@
         "dynamic_vram_enabled": true,
         "disable_pinned_memory": true
       },
-      "title": "Host RAM weight staging blocked (--disable-pinned-memory)",
-      "tip": "Running DynamicVRAM with --disable-pinned-memory disables host RAM staging, forcing large models to re-read weights from disk during swaps."
+      "title": "RAM model caching is disabled (--disable-pinned-memory)",
+      "tip": "Running DynamicVRAM with --disable-pinned-memory stops ComfyUI from staging swapped model parts in system RAM, forcing slow reloads from disk. Remove --disable-pinned-memory from your startup flags unless your system is very low on RAM."
     },
     {
       "id": "env_bmg_attn_torch",
@@ -158,8 +172,8 @@
         "omni_xpu_target": "bmg",
         "attn_backend": "torch"
       },
-      "title": "Using PyTorch SDPA on Intel Arc Battlemage",
-      "tip": "OMNI_ATTN_BACKEND is set to 'torch' (PyTorch SDPA). Setting OMNI_ATTN_BACKEND=cute on Battlemage (bmg) typically improves speed ~10% (switch back to 'torch' if visual artifacts appear)."
+      "title": "Using standard PyTorch attention on Intel Arc B-Series",
+      "tip": "Attention is set to 'torch' (OMNI_ATTN_BACKEND=torch). With ComfyUI-Intel-Arc-XPU (https://github.com/wildersa/ComfyUI-Intel-Arc-XPU), setting OMNI_ATTN_BACKEND=cute typically improves generation speed by ~10% (switch back to 'torch' if you ever see visual artifacts)."
     },
     {
       "id": "env_fp8_diffusion_loaded",
@@ -171,8 +185,8 @@
         "xpu_available": true,
         "has_loaded_fp8_diffusion": true
       },
-      "title": "FP8 diffusion weights active ({loaded_fp8_model_names})",
-      "tip": "Intel Arc Battlemage (Xe2) executes FP8 via dequantization/emulation rather than native XMX INT8. If an int8_convrot variant exists for this model, switching to it usually delivers higher it/s and lower VRAM."
+      "title": "FP8 model loaded ({loaded_fp8_model_names}) — slower on Intel Arc",
+      "tip": "FP8 models run slower and use more VRAM on Intel Arc because they must be converted during execution instead of running natively. If an int8_convrot version of this model is available, switch to it for faster steps and lower VRAM usage."
     },
     {
       "id": "log_oom_no_dynamic_vram",
@@ -185,8 +199,8 @@
       "when": {
         "dynamic_vram_enabled": false
       },
-      "title": "XPU Out of Memory (DynamicVRAM disabled)",
-      "tip": "Add --enable-dynamic-vram to your ComfyUI launch arguments to enable XPU weight offloading."
+      "title": "Out of GPU Memory (DynamicVRAM is off)",
+      "tip": "Your workflow ran out of GPU VRAM. Add --enable-dynamic-vram to your ComfyUI startup flags so large models can stream cleanly instead of crashing."
     },
     {
       "id": "log_oom_low_reserve_vram",
@@ -200,8 +214,8 @@
         "dynamic_vram_enabled": true,
         "reserve_vram_gb": { "is_null": true }
       },
-      "title": "Memory spike caused OOM under DynamicVRAM",
-      "tip": "DynamicVRAM is enabled without extra headroom (--reserve-vram). Add --reserve-vram 2 (or 4 for heavy video) to leave room for KSampler/VAE activations."
+      "title": "Out of GPU Memory during generation (no --reserve-vram buffer)",
+      "tip": "DynamicVRAM is enabled without a VRAM safety buffer for sampling and VAE decoding spikes. Add --reserve-vram 1 (dedicated GPU) or --reserve-vram 2 (display GPU, or 4 for heavy video) to your ComfyUI startup flags."
     },
     {
       "id": "log_oom_general",
@@ -214,8 +228,8 @@
       "when": {
         "dynamic_vram_enabled": true
       },
-      "title": "XPU Out of Memory during execution",
-      "tip": "Even with DynamicVRAM + --reserve-vram {reserve_vram_gb}, allocation spiked past free VRAM. Try lowering resolution/frames, using INT8/FP8 weights, or increasing --reserve-vram."
+      "title": "Out of GPU Memory during generation",
+      "tip": "Memory spiked past free VRAM even with DynamicVRAM and --reserve-vram {reserve_vram_gb}. Lower your resolution or frame count, use an int8_convrot model if available, or increase --reserve-vram (for example to 2 or 4)."
     },
     {
       "id": "log_cuda_attention_backend",
@@ -226,8 +240,8 @@
       "cooldown_seconds": 60,
       "pattern": "Attention backend 'comfy kitchen attention' is unavailable",
       "when": {},
-      "title": "Workflow configured for CUDA-only attention",
-      "tip": "This workflow originated on NVIDIA ('comfy kitchen attention'). Switch ModelAttentionBackend to 'pytorch attention' in the workflow."
+      "title": "Workflow is using an NVIDIA-only attention setting",
+      "tip": "This workflow is set to 'comfy kitchen attention', which only works on NVIDIA GPUs. Change the ModelAttentionBackend node in your workflow to 'pytorch attention'."
     },
     {
       "id": "log_cuda_only_runtime",
@@ -240,8 +254,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "Node or library attempted to use CUDA on Intel XPU",
-      "tip": "A workflow node/extension called CUDA directly (for example SageAttention, FlashAttention, or CUDA sparse attention). Replace or bypass it with standard PyTorch attention."
+      "title": "A node tried to run NVIDIA CUDA code on Intel Arc",
+      "tip": "A node or extension (such as SageAttention, FlashAttention, or a CUDA-only tool) tried to call NVIDIA CUDA directly. Switch that node to standard PyTorch attention, set its device to 'cpu', or bypass it."
     },
     {
       "id": "log_omnixpu_fallback",
@@ -252,8 +266,8 @@
       "cooldown_seconds": 120,
       "pattern": "DynamicVRAM boundary trim conflict|\\[OmniXPU\\].*: FAILED",
       "when": {},
-      "title": "OmniXPU patch conflict detected (using stock fallback)",
-      "tip": "A ComfyUI update changed an internal hook, so OmniXPU safely fell back to stock ComfyUI behavior. Check your OmniXPU / ComfyUI-Intel-Arc-XPU extension for updates."
+      "title": "ComfyUI update changed a hook — using safe fallback",
+      "tip": "An Intel Arc optimization could not attach after a ComfyUI update, so ComfyUI safely fell back to default behavior. Check ComfyUI-Intel-Arc-XPU for a compatible update."
     },
     {
       "id": "log_experimental_cute_route",
@@ -264,8 +278,8 @@
       "cooldown_seconds": 300,
       "pattern": "experimental capability-driven BMG D128 CUTE route enabled",
       "when": {},
-      "title": "Experimental CUTE BMG route enabled",
-      "tip": "OMNI_ATTN_BACKEND=cute took the experimental BMG D128 route. If you observe visual artifacts, set OMNI_ATTN_BACKEND=torch and restart ComfyUI."
+      "title": "Experimental fast attention mode active",
+      "tip": "Your GPU is using the experimental CUTE attention route (OMNI_ATTN_BACKEND=cute) for extra speed. If you notice visual glitches, set OMNI_ATTN_BACKEND=torch and restart ComfyUI."
     },
     {
       "id": "log_fp8_emulated_ops",
@@ -278,8 +292,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "FP8 quantization detected in logs",
-      "tip": "FP8 weights run via dequantization/emulation on Intel Arc (no dedicated FP8 XMX hardware). Prefer an int8_convrot variant when available for faster steps and lower VRAM."
+      "title": "FP8 weights detected — slower on Intel Arc",
+      "tip": "FP8 models run slower and use more VRAM on Intel Arc because they cannot execute natively like INT8. Switch to an int8_convrot version of the model when available for faster generation and lower VRAM usage."
     },
     {
       "id": "log_wan22_standard_no_lora",
@@ -292,8 +306,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "Wan 2.2 running without 4-step LightX2V LoRA (0 patches attached)",
-      "tip": "WAN21 loaded with 0 LoRA patches attached. In the built-in Wan 2.2 template, the 4-step LightX2V LoRA group is bypassed by default, running 20 steps at cfg=3.5 (~11.5 min on Arc B70). For ~80–95s generation, un-bypass the 4-step LoRA group and set steps=4 (2+2) with cfg=1.0."
+      "title": "Wan 2.2 running in slow 20-step mode (no speed LoRA active)",
+      "tip": "Wan 2.2 loaded with 0 LoRA patches because the 4-step LightX2V speed LoRA group is bypassed by default (20 steps at cfg=3.5 takes ~11.5 minutes on Arc B70). For ~80-95s generation, enable (un-bypass) the 4-step LoRA group and set steps=4 (2+2) with cfg=1.0."
     },
     {
       "id": "wf_onnx_cuda_provider",
@@ -304,8 +318,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "ONNX node configured for CUDA ({class_type})",
-      "tip": "This node uses '{matched_value}', which is unavailable on Intel Arc XPU. Switch the provider widget to 'CPUExecutionProvider' (or 'DmlExecutionProvider' on Windows)."
+      "title": "ONNX node set to NVIDIA CUDA ({class_type}) — will fail on Intel Arc",
+      "tip": "This node is set to '{matched_value}', which only works on NVIDIA GPUs. Change its provider setting to 'CPUExecutionProvider' (or 'DmlExecutionProvider' on Windows)."
     },
     {
       "id": "wf_node_device_cuda",
@@ -317,8 +331,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "Preprocess/Vision node hardcoded to 'cuda' ({class_type})",
-      "tip": "This node has its device widget set to 'cuda', which raises 'Torch not compiled with CUDA enabled' on Intel Arc XPU. Change the device widget to 'cpu' (and precision to 'fp32' when running on CPU)."
+      "title": "Node device set to 'cuda' ({class_type}) — will fail on Intel Arc",
+      "tip": "This vision/preprocessing node has its device set to 'cuda', which crashes on Intel Arc. Change its device setting to 'cpu' (and set precision to 'fp32' if available)."
     },
     {
       "id": "wf_gguf_loader",
@@ -329,8 +343,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "GGUF model loader active ({class_type})",
-      "tip": "GGUF weights dequantize block-by-block in generic PyTorch and bypass native Intel Arc XPU kernels (comfy-kitchen-xpu-runtime XMX INT8/ConvRot) and DynamicVRAM staged pinning. Prefer native UNETLoader / CLIPLoader with .safetensors (int8_convrot or fp8_scaled)."
+      "title": "GGUF loader skips Intel Arc speedups ({class_type})",
+      "tip": "GGUF models skip native Intel Arc acceleration and fast VRAM streaming, making generation much slower. Do this instead: load a .safetensors model (prefer int8_convrot, or fp8_scaled if unavailable) in a standard UNETLoader or CLIPLoader."
     },
     {
       "id": "wf_cuda_attention_or_compile",
@@ -342,8 +356,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "CUDA/Triton-specific node or backend in workflow ({class_type})",
-      "tip": "This node is configured for '{matched_value}'. On Intel Arc XPU, select 'pytorch attention' (accelerated automatically by OmniXPU) and bypass CUDA-only TorchCompile/SageAttention nodes."
+      "title": "NVIDIA-only speedup or attention setting in workflow ({class_type})",
+      "tip": "This node is set to '{matched_value}', which targets NVIDIA GPUs. Change ModelAttentionBackend to 'pytorch attention' (automatically accelerated on Intel Arc), and bypass CUDA-only TorchCompile or SageAttention nodes."
     },
     {
       "id": "wf_video_full_batch_upscale",
@@ -354,8 +368,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "Full-batch ImageUpscaleWithModel active in workflow",
-      "tip": "In multi-frame video workflows, ImageUpscaleWithModel upscales all frames at once in VRAM and can cause OOM or heavy Shared GPU Memory spills. Consider bypassing it or using a tiled upscaler for video."
+      "title": "ImageUpscaleWithModel upscales all video frames at once",
+      "tip": "In multi-frame video workflows, upscaling every frame together can fill GPU VRAM and cause Out of Memory errors or slow system RAM spills. Use a tiled upscaler for video or bypass this node if VRAM gets tight."
     },
     {
       "id": "wf_wan_animate2_gpu_cache",
@@ -367,8 +381,8 @@
       "when": {
         "xpu_available": true
       },
-      "title": "WanAnimate2Cache device set to 'gpu'",
-      "tip": "WanAnimate2Cache is storing pose K/V tensors on 'gpu'. For longer driving videos or tighter VRAM headroom, switch WanAnimate2Cache device to 'cpu'."
+      "title": "WanAnimate2Cache is storing cache in GPU VRAM",
+      "tip": "WanAnimate2Cache has its device set to 'gpu', which uses extra VRAM. For longer videos or tighter VRAM headroom, change WanAnimate2Cache device to 'cpu'."
     },
     {
       "id": "wf_fp8_diffusion_in_workflow",
@@ -380,8 +394,68 @@
       "when": {
         "xpu_available": true
       },
-      "title": "FP8 diffusion checkpoint selected in loader ({class_type})",
-      "tip": "Intel Arc Battlemage (Xe2) emulates FP8 via dequantization rather than native XMX INT8. If an int8_convrot version of '{target_object}' is available, switching to it uses native XMX INT8 via comfy-kitchen-xpu-runtime."
+      "title": "FP8 model selected in {class_type} — slower on Intel Arc",
+      "tip": "FP8 weights ('{target_object}') run slower and use more VRAM on Intel Arc. Do this instead: if an int8_convrot version of this model is available, select it for faster generation and lower VRAM usage."
+    },
+    {
+      "id": "rt_vmm_thrashing_idle_vram",
+      "scope": "runtime",
+      "exclusive_group": "runtime_pcie_vmm_thrash",
+      "severity": "warn",
+      "toast": true,
+      "cooldown_seconds": 120,
+      "when": {
+        "xpu_available": true,
+        "free_vram_ratio": { "gte": 0.20 },
+        "vmm_thrashing_active": true
+      },
+      "title": "Weights swapping back and forth with {free_vram_pct}% VRAM free ({vmm_churn_mb_s} MB/s)",
+      "tip": "Model weights are repeatedly swapping between system RAM and GPU even though {free_vram_mb} MB ({free_vram_pct}%) of VRAM is still free, slowing down generation. Lower an overly high --reserve-vram (current: {reserve_vram_gb}) to --reserve-vram 1 (dedicated GPU) or --reserve-vram 2 (display GPU), or update comfy-aimdo-xpu-runtime / ComfyUI-Intel-Arc-XPU."
+    },
+    {
+      "id": "rt_pcie_copy_compute_idle_vram",
+      "scope": "runtime",
+      "exclusive_group": "runtime_pcie_vmm_thrash",
+      "severity": "warn",
+      "toast": true,
+      "cooldown_seconds": 120,
+      "when": {
+        "xpu_available": true,
+        "free_vram_ratio": { "gte": 0.20 },
+        "copy_compute_thrashing": true
+      },
+      "title": "Slow RAM-to-GPU transfers with {free_vram_pct}% VRAM free (Copy {avg_copy_pct}% vs Compute {avg_compute_pct}%)",
+      "tip": "Your GPU is spending too much time copying weights from system RAM instead of rendering, even though {free_vram_mb} MB ({free_vram_pct}%) of VRAM is unused. Set --reserve-vram 1 (dedicated GPU) or --reserve-vram 2 (display GPU) instead of a larger reserve (current: {reserve_vram_gb}), or update comfy-aimdo-xpu-runtime / ComfyUI-Intel-Arc-XPU."
+    },
+    {
+      "id": "rt_aimdo_budget_mismatch",
+      "scope": "runtime",
+      "exclusive_group": "runtime_pcie_vmm_thrash",
+      "severity": "warn",
+      "toast": true,
+      "cooldown_seconds": 180,
+      "when": {
+        "xpu_available": true,
+        "free_vram_ratio": { "gte": 0.20 },
+        "aimdo_budget_mismatch": true
+      },
+      "title": "DynamicVRAM memory tracking mismatch ({aimdo_untracked_mb} MB gap, {free_vram_pct}% free)",
+      "tip": "DynamicVRAM sees {aimdo_total_vram_mb} MB used while PyTorch and loaded models only account for {expected_vram_mb} MB, leaving {free_vram_mb} MB unused. Check --reserve-vram (use 1 for a dedicated GPU or 2 for a display GPU) and update comfy-aimdo-xpu-runtime / ComfyUI-Intel-Arc-XPU."
+    },
+    {
+      "id": "rt_vram_pressure_streaming",
+      "scope": "runtime",
+      "exclusive_group": "runtime_pcie_vmm_thrash",
+      "severity": "info",
+      "toast": false,
+      "cooldown_seconds": 180,
+      "when": {
+        "xpu_available": true,
+        "free_vram_ratio": { "lt": 0.20 },
+        "streaming_pressure_active": true
+      },
+      "title": "Streaming model weights because VRAM is nearly full ({free_vram_pct}% free)",
+      "tip": "Only {free_vram_mb} MB of {total_vram_mb} MB GPU memory is free, so ComfyUI is actively streaming weights from RAM. To speed up steps and reduce transfers, switch to smaller int8_convrot weights, lower resolution or frame count, or close other GPU apps."
     }
   ]
 }

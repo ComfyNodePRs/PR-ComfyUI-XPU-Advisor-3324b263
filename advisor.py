@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sys
 import threading
@@ -12,12 +13,32 @@ from pathlib import Path
 from typing import Any, Callable
 
 try:
-    from .rules import collect_environment, evaluate_environment, evaluate_workflow, load_rules, match_log_message
+    from .rules import (
+        collect_environment,
+        collect_runtime_telemetry,
+        compute_runtime_metrics,
+        evaluate_environment,
+        evaluate_runtime,
+        evaluate_workflow,
+        load_rules,
+        match_log_message,
+    )
 except ImportError:
-    from rules import collect_environment, evaluate_environment, evaluate_workflow, load_rules, match_log_message
+    from rules import (
+        collect_environment,
+        collect_runtime_telemetry,
+        compute_runtime_metrics,
+        evaluate_environment,
+        evaluate_runtime,
+        evaluate_workflow,
+        load_rules,
+        match_log_message,
+    )
 
 
 MAX_RUNTIME_ALERTS = 50
+MAX_RUNTIME_SAMPLES = 6
+DEFAULT_RUNTIME_SAMPLE_INTERVAL = 2.5
 
 _RE_STORAGE_PATHS = re.compile(r"Model storage policy:.*paths=\[([^\]]+)\]")
 _RE_REQUESTED_LOAD = re.compile(r"Requested to load ([A-Za-z0-9_]+)")
@@ -63,6 +84,14 @@ class XPUAdvisor:
         self._clock = clock or time.monotonic
         self._cooldowns: dict[str, float] = {}
         self._runtime_alerts: deque[dict[str, Any]] = deque(maxlen=MAX_RUNTIME_ALERTS)
+        self._runtime_samples: deque[dict[str, Any]] = deque(maxlen=MAX_RUNTIME_SAMPLES)
+        self._last_sample_time: float | None = None
+        self._min_sample_interval = 2.0
+        self._prompt_pending_until: float | None = None
+        self._monitor_stop = threading.Event()
+        self._monitor_wake = threading.Event()
+        self._monitor_thread: threading.Thread | None = None
+        self._was_prompt_running = False
         self._handler: _AdvisorLogHandler | None = None
         self._prompt_nodes: dict[str, dict[str, Any]] = {}
         self._file_to_node: dict[str, str] = {}
@@ -137,6 +166,10 @@ class XPUAdvisor:
             self._prompt_nodes = nodes
             self._file_to_node.update(file_to_node)
             self._node_to_files.update(node_to_files)
+            self._runtime_samples.clear()
+            self._last_sample_time = None
+            self._prompt_pending_until = self._clock() + 10.0
+        self._monitor_wake.set()
 
     def _get_current_node_id(self) -> str | None:
         try:
@@ -316,11 +349,30 @@ class XPUAdvisor:
             return []
 
         now = self._clock()
+        return self._emit_findings(
+            matches,
+            now=now,
+            default_cooldown=60.0,
+            node_id=node_id,
+            node_label=node_label,
+            target_object=target_object,
+        )
+
+    def _emit_findings(
+        self,
+        findings: list[dict[str, Any]],
+        *,
+        now: float,
+        default_cooldown: float = 60.0,
+        node_id: str | None = None,
+        node_label: str | None = None,
+        target_object: str | None = None,
+    ) -> list[dict[str, Any]]:
         emitted: list[dict[str, Any]] = []
         with self._lock:
-            for finding in matches:
+            for finding in findings:
                 rule_id = finding["id"]
-                cooldown = finding.get("cooldown_seconds", 60.0)
+                cooldown = finding.get("cooldown_seconds", default_cooldown)
                 last_seen = self._cooldowns.get(rule_id)
                 if last_seen is not None and (now - last_seen) < cooldown:
                     continue
@@ -341,6 +393,133 @@ class XPUAdvisor:
         for alert in emitted:
             self._emit_ws("xpu_advisor.alert", alert)
         return emitted
+
+    def sample_runtime(
+        self,
+        *,
+        telemetry_override: dict[str, Any] | None = None,
+        force: bool = False,
+        active_node_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Collect one runtime telemetry sample, update rolling window, and emit anomaly alerts."""
+        now = self._clock()
+        with self._lock:
+            if (
+                not force
+                and self._last_sample_time is not None
+                and (now - self._last_sample_time) < self._min_sample_interval
+            ):
+                return []
+            self._last_sample_time = now
+
+        if telemetry_override is not None:
+            sample = dict(telemetry_override)
+            sample.setdefault("timestamp", now)
+        else:
+            sample = collect_runtime_telemetry(timestamp=now)
+
+        resolved_node = active_node_id if active_node_id is not None else self._get_current_node_id()
+        with self._lock:
+            self._runtime_samples.append(sample)
+            metrics = compute_runtime_metrics(list(self._runtime_samples))
+            rules_copy = list(self.rules)
+            node_label = self._format_node_label(resolved_node)
+            target_object = None
+            if resolved_node and resolved_node in self._node_to_files:
+                target_object = ", ".join(self._node_to_files[resolved_node])
+
+        findings = evaluate_runtime(metrics, rules_copy)
+        if not findings:
+            return []
+        return self._emit_findings(
+            findings,
+            now=now,
+            default_cooldown=120.0,
+            node_id=resolved_node,
+            node_label=node_label,
+            target_object=target_object,
+        )
+
+    def _is_prompt_running(self) -> bool:
+        try:
+            import server
+
+            prompt_server = getattr(server, "PromptServer", None)
+            instance = getattr(prompt_server, "instance", None)
+            prompt_queue = getattr(instance, "prompt_queue", None)
+            currently_running = getattr(prompt_queue, "currently_running", None)
+            if isinstance(currently_running, dict) and len(currently_running) > 0:
+                return True
+        except Exception:
+            pass
+        with self._lock:
+            if self._prompt_pending_until is not None and self._clock() < self._prompt_pending_until:
+                return True
+        return False
+
+    def start_runtime_monitor(
+        self,
+        interval_seconds: float = DEFAULT_RUNTIME_SAMPLE_INTERVAL,
+        *,
+        enabled: bool | None = None,
+    ) -> bool:
+        """Start the background runtime sampler when explicitly opted in via XPU_ADVISOR_RUNTIME_MONITOR=1."""
+        if enabled is None:
+            enabled = os.environ.get("XPU_ADVISOR_RUNTIME_MONITOR", "0").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }
+        if not enabled:
+            return False
+
+        with self._lock:
+            if self._monitor_thread is not None and self._monitor_thread.is_alive():
+                return True
+            self._monitor_stop.clear()
+            self._monitor_wake.clear()
+            interval = max(1.0, float(interval_seconds))
+
+            def _loop() -> None:
+                while not self._monitor_stop.is_set():
+                    active = self._is_prompt_running()
+                    if active:
+                        self._was_prompt_running = True
+                        try:
+                            self.sample_runtime()
+                        except Exception:
+                            pass
+                        self._monitor_wake.wait(timeout=interval)
+                        self._monitor_wake.clear()
+                    else:
+                        if self._was_prompt_running:
+                            self._was_prompt_running = False
+                            with self._lock:
+                                self._runtime_samples.clear()
+                                self._last_sample_time = None
+                                self._prompt_pending_until = None
+                        self._monitor_wake.wait(timeout=5.0)
+                        self._monitor_wake.clear()
+
+            thread = threading.Thread(
+                target=_loop,
+                name="xpu-advisor-runtime-monitor",
+                daemon=True,
+            )
+            self._monitor_thread = thread
+            thread.start()
+            return True
+
+    def stop_runtime_monitor(self) -> None:
+        """Stop the background runtime sampler thread if running."""
+        self._monitor_stop.set()
+        self._monitor_wake.set()
+        with self._lock:
+            thread = self._monitor_thread
+            self._monitor_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
 
     def _enrich_fp8_context_locked(self, env: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
         """Resolve specific model filenames and loader node for loaded FP8 diffusion models."""
@@ -418,6 +597,8 @@ class XPUAdvisor:
         with self._lock:
             self._runtime_alerts.clear()
             self._cooldowns.clear()
+            self._runtime_samples.clear()
+            self._last_sample_time = None
 
     def attach_logger(self, logger_name: str = "") -> None:
         """Attach a single non-intrusive handler to capture runtime warnings/errors."""

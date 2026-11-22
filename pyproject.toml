@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-xpu-advisor"
 description = "Live Intel Arc (XPU) performance advisor for ComfyUI. Runs deterministic checks against your active environment, loaded models, and runtime logs to flag unoptimized settings, FP8 emulation bottlenecks, Shared GPU Memory spills, OOM causes, and CUDA-only incompatibilities directly in the UI."
-version = "0.1.6"
+version = "0.1.7"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
 dependencies = []

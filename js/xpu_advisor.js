@@ -38,7 +38,11 @@ function pushToast(item) {
         return;
     }
     const severity = item.severity || "info";
-    const summary = item.title || "XPU Advisor";
+    const rawTitle = item.title || "Advisory";
+    const summary =
+        rawTitle.startsWith("[XPU Advisor]") || rawTitle.startsWith("XPU Advisor")
+            ? rawTitle
+            : `[XPU Advisor] ${rawTitle}`;
     const ctxParts = [];
     if (item.node_label) {
         ctxParts.push(`Node ${item.node_label}`);
@@ -48,7 +52,7 @@ function pushToast(item) {
     }
     const ctxPrefix = ctxParts.length > 0 ? `[${ctxParts.join(" | ")}] ` : "";
     const detail = `${ctxPrefix}${item.tip || ""}`;
-    const life = severity === "error" ? 16000 : severity === "warn" ? 12000 : 8000;
+    const life = severity === "error" ? 14000 : severity === "warn" ? 10000 : 7000;
 
     if (typeof toast.add === "function") {
         toast.add({ severity, summary, detail, life });
@@ -267,6 +271,13 @@ class AdvisorModal {
                 } | Attn: ${env.attn_backend || "torch"} | omni_xpu_kernel: ${
                     env.omni_kernel_version || "not installed"
                 }`
+            )
+        );
+        summaryBox.appendChild(
+            el(
+                "div",
+                { color: "#8e96a6", fontSize: "11px", marginTop: "4px" },
+                "Passive checks: startup environment, workflow nodes, and live ComfyUI logs (active VBAR/PCIe monitor is off by default; opt-in via XPU_ADVISOR_RUNTIME_MONITOR=1)."
             )
         );
         this.body.appendChild(summaryBox);
