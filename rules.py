@@ -35,6 +35,9 @@ def load_rules(rules_path: Path | None = None) -> list[dict[str, Any]]:
         cls_pat = rule.get("class_pattern")
         if cls_pat:
             rule["_compiled_class_pattern"] = re.compile(cls_pat, re.IGNORECASE)
+        excl_cls_pat = rule.get("exclude_class_pattern")
+        if excl_cls_pat:
+            rule["_compiled_exclude_class_pattern"] = re.compile(excl_cls_pat, re.IGNORECASE)
         val_pat = rule.get("value_pattern")
         if val_pat:
             rule["_compiled_value_pattern"] = re.compile(val_pat, re.IGNORECASE)
@@ -774,12 +777,15 @@ def evaluate_workflow(
         if not conditions_match(rule.get("when", {}), snapshot):
             continue
         cls_re = rule.get("_compiled_class_pattern")
+        excl_cls_re = rule.get("_compiled_exclude_class_pattern")
         val_re = rule.get("_compiled_value_pattern")
         if cls_re is None and val_re is None:
             continue
 
         for node in wf_nodes:
             if cls_re is not None and not cls_re.search(node["class_type"]):
+                continue
+            if excl_cls_re is not None and excl_cls_re.search(node["class_type"]):
                 continue
             val_match = None
             if val_re is not None:
@@ -792,7 +798,14 @@ def evaluate_workflow(
                 continue
             seen_node_rules.add(dedup_key)
 
-            matched_val = val_match.group(0) if val_match else ""
+            if val_match:
+                matched_val = (
+                    val_match.group(1)
+                    if val_match.lastindex and val_match.group(1)
+                    else val_match.group(0)
+                )
+            else:
+                matched_val = ""
             target_obj = (
                 ", ".join(node["model_files"])
                 if node["model_files"]

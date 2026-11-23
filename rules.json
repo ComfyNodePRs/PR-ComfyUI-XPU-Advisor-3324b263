@@ -250,12 +250,25 @@
       "severity": "warn",
       "toast": true,
       "cooldown_seconds": 60,
-      "pattern": "Torch not compiled with CUDA enabled|No CUDA GPUs are available|Found no NVIDIA driver|not on CUDA",
+      "pattern": "Torch not compiled with CUDA enabled|No CUDA GPUs are available|Found no NVIDIA driver|not on CUDA|CUDA (?:is )?not available|NVIDIA GPU.*required|torch\\.cuda\\..*not (?:compiled|available|supported)",
       "when": {
         "xpu_available": true
       },
       "title": "A node tried to run NVIDIA CUDA code on Intel Arc",
       "tip": "A node or extension (such as SageAttention, FlashAttention, or a CUDA-only tool) tried to call NVIDIA CUDA directly. Switch that node to standard PyTorch attention, set its device to 'cpu', or bypass it."
+    },
+    {
+      "id": "log_cpu_fallback_slow",
+      "scope": "log",
+      "severity": "warn",
+      "toast": false,
+      "cooldown_seconds": 120,
+      "pattern": "falling back to cpu|running on cpu|xformers (?:is )?not available|flash[_\\s-]?attn.*not available",
+      "when": {
+        "xpu_available": true
+      },
+      "title": "A node fell back to CPU or missed a CUDA-only option",
+      "tip": "A custom node logged a fallback to CPU or a missing CUDA-only speedup (like xformers or flash_attn), which can make this step much slower. Check that node's device/attention settings or switch to a standard ComfyUI node."
     },
     {
       "id": "log_omnixpu_fallback",
@@ -264,10 +277,10 @@
       "severity": "warn",
       "toast": true,
       "cooldown_seconds": 120,
-      "pattern": "DynamicVRAM boundary trim conflict|\\[OmniXPU\\].*: FAILED",
+      "pattern": "DynamicVRAM boundary trim conflict|\\[OmniXPU\\].*: FAILED|\\[OmniXPU\\] third-party adapter .* skipped",
       "when": {},
-      "title": "ComfyUI update changed a hook — using safe fallback",
-      "tip": "An Intel Arc optimization could not attach after a ComfyUI update, so ComfyUI safely fell back to default behavior. Check ComfyUI-Intel-Arc-XPU for a compatible update."
+      "title": "ComfyUI update or adapter mismatch — using safe fallback",
+      "tip": "An Intel Arc optimization could not attach after a ComfyUI or custom-node update, so ComfyUI safely fell back to default behavior. Check ComfyUI-Intel-Arc-XPU for a compatible update."
     },
     {
       "id": "log_experimental_cute_route",
@@ -325,14 +338,14 @@
       "id": "wf_node_device_cuda",
       "scope": "workflow",
       "severity": "error",
-      "toast": true,
-      "class_pattern": "DownloadAndLoadSAM2Model|SAM2.*|Florence2.*|DepthAnything.*|Ultralytics.*",
-      "value_pattern": "\\bcuda\\b",
+      "toast": false,
+      "exclude_class_pattern": "^(?:CLIPTextEncode.*|TextEncode.*|PrimitiveString.*|TextGenerate|ShowText.*|String.*)$",
+      "value_pattern": "(?:^|\\|\\s*)(cuda(?::\\d+)?)(?:\\s*\\||$)",
       "when": {
         "xpu_available": true
       },
-      "title": "Node device set to 'cuda' ({class_type}) — will fail on Intel Arc",
-      "tip": "This vision/preprocessing node has its device set to 'cuda', which crashes on Intel Arc. Change its device setting to 'cpu' (and set precision to 'fp32' if available)."
+      "title": "Node device or backend set to '{matched_value}' ({class_type})",
+      "tip": "This node has an option set to '{matched_value}' for NVIDIA CUDA, which fails or is unsupported on Intel Arc unless adapted. Change its device/provider setting to 'auto', 'default', 'xpu', or 'cpu' (or use 'DmlExecutionProvider' for ONNX)."
     },
     {
       "id": "wf_gguf_loader",
@@ -351,13 +364,27 @@
       "scope": "workflow",
       "severity": "warn",
       "toast": false,
-      "class_pattern": "TorchCompileModel.*|.*SageAttention.*|ModelAttentionBackend",
-      "value_pattern": "comfy kitchen attention|sage|triton|cuda|inductor",
+      "class_pattern": "TorchCompileModel.*|.*SageAttention.*|.*FlashAttn.*|.*FlashAttention.*|.*xFormers.*|.*TensorRT.*|ModelAttentionBackend",
+      "exclude_class_pattern": "^(?:CLIPTextEncode.*|TextEncode.*|PrimitiveString.*|TextGenerate|ShowText.*|String.*)$",
+      "value_pattern": "(?:^|\\|\\s*)(comfy kitchen attention|sage(?:attn|attention)?|flash[_\\s-]?attn(?:2|3)?|xformers|triton|cuda|inductor|tensorrt)(?:\\s*\\||$)",
       "when": {
         "xpu_available": true
       },
       "title": "NVIDIA-only speedup or attention setting in workflow ({class_type})",
-      "tip": "This node is set to '{matched_value}', which targets NVIDIA GPUs. Change ModelAttentionBackend to 'pytorch attention' (automatically accelerated on Intel Arc), and bypass CUDA-only TorchCompile or SageAttention nodes."
+      "tip": "This node is set to '{matched_value}', which targets NVIDIA GPUs. Change ModelAttentionBackend to 'pytorch attention' (automatically accelerated on Intel Arc), and bypass CUDA-only TorchCompile, FlashAttention, xFormers, or SageAttention nodes."
+    },
+    {
+      "id": "wf_cuda_only_node_class",
+      "scope": "workflow",
+      "severity": "warn",
+      "toast": false,
+      "class_pattern": "(?:SageAttention|FlashAttn|FlashAttention|xFormers|TensorRT|RTXVideoSuperResolution)",
+      "exclude_class_pattern": "^(?:CLIPTextEncode.*|TextEncode.*|PrimitiveString.*|TextGenerate|ShowText.*|String.*)$",
+      "when": {
+        "xpu_available": true
+      },
+      "title": "NVIDIA-only node in workflow ({class_type})",
+      "tip": "This node targets NVIDIA CUDA libraries (such as SageAttention, FlashAttention, xFormers, or TensorRT/RTX). Bypass it or replace it with standard ComfyUI core nodes on Intel Arc."
     },
     {
       "id": "wf_video_full_batch_upscale",

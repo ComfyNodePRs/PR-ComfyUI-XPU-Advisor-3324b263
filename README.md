@@ -11,6 +11,7 @@ Performance and diagnostics advisor for **Intel Arc (`xpu`)** setups in ComfyUI 
 - **Live Runtime Log Watcher & Opt-In PCIe/VMM Anomaly Monitor:** Listens to ComfyUI logs in real time via a thread-safe `logging.Handler`. Active background runtime telemetry polling (`vbars_analyze()` + Windows PDH GPU Copy/Compute counters via `xpu_advisor.alert`) is **disabled by default** to avoid runtime VBAR/PDH overhead during generation; set `XPU_ADVISOR_RUNTIME_MONITOR=1` when debugging thrashing to enable it.
 - **UI Panel (`XPU Advisor` button):** Top-bar button & drawer showing live GPU/VRAM/Shared Memory metrics, optimization tips, runtime alert history, and hot-reload without restarting ComfyUI.
 - **Extensible Deterministic Rules ([`rules.json`](./rules.json)):** Easy to grow over time by adding new `condition -> advisory` entries without changing Python or JS.
+- **Release History:** See [`CHANGELOG.md`](./CHANGELOG.md).
 
 ---
 

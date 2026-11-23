@@ -2,12 +2,177 @@ import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const GUARD_KEY = "__xpu_advisor_initialized__";
+const GLOBAL_MUTE_STORAGE_KEY = "comfyui_xpu_advisor_muted_global_v1";
+const WF_MUTE_STORAGE_KEY = "comfyui_xpu_advisor_muted_workflows_v1";
 
 const SEVERITY_COLORS = {
     error: { bg: "#3b171b", border: "#d9534f", pill: "#d9534f", text: "#ffd6d6" },
     warn: { bg: "#3a2b10", border: "#f0ad4e", pill: "#f0ad4e", text: "#ffe8bd" },
     info: { bg: "#13293d", border: "#4da3ff", pill: "#4da3ff", text: "#d6ebff" },
 };
+
+const MEMORY_MUTE_FALLBACK = {
+    global: {},
+    workflows: {},
+};
+
+function readStorageJson(key, fallback) {
+    try {
+        const raw = window.localStorage?.getItem(key);
+        if (!raw) {
+            return fallback;
+        }
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+function writeStorageJson(key, value) {
+    try {
+        window.localStorage?.setItem(key, JSON.stringify(value));
+    } catch {
+        // Ignore storage quota/privacy mode errors; in-memory fallback remains active.
+    }
+}
+
+function getWorkflowContext() {
+    const activeWf = app?.extensionManager?.workflow?.activeWorkflow;
+    const rawPath = activeWf?.path || activeWf?.key || activeWf?.filename;
+    if (rawPath && String(rawPath).trim()) {
+        const key = `wf:${String(rawPath).trim()}`;
+        const label = String(activeWf?.filename || rawPath).split(/[\\/]/).pop() || key;
+        return { key, label };
+    }
+    const graphId = app?.graph?.id;
+    if (graphId != null && String(graphId).trim()) {
+        const s = String(graphId).trim();
+        return { key: `graph:${s}`, label: `Workflow ${s.slice(0, 8)}` };
+    }
+    return { key: "graph:default", label: "Current Workflow" };
+}
+
+const MuteStore = {
+    _loadGlobal() {
+        const data = readStorageJson(GLOBAL_MUTE_STORAGE_KEY, null);
+        if (data) {
+            MEMORY_MUTE_FALLBACK.global = data;
+        }
+        return MEMORY_MUTE_FALLBACK.global;
+    },
+    _saveGlobal(data) {
+        MEMORY_MUTE_FALLBACK.global = data;
+        writeStorageJson(GLOBAL_MUTE_STORAGE_KEY, data);
+    },
+    _loadWorkflows() {
+        const data = readStorageJson(WF_MUTE_STORAGE_KEY, null);
+        if (data) {
+            MEMORY_MUTE_FALLBACK.workflows = data;
+        }
+        return MEMORY_MUTE_FALLBACK.workflows;
+    },
+    _saveWorkflows(data) {
+        MEMORY_MUTE_FALLBACK.workflows = data;
+        writeStorageJson(WF_MUTE_STORAGE_KEY, data);
+    },
+    isMuted(ruleId, wfKey = getWorkflowContext().key) {
+        if (!ruleId) {
+            return false;
+        }
+        const globalMap = this._loadGlobal();
+        if (Object.prototype.hasOwnProperty.call(globalMap, ruleId)) {
+            return true;
+        }
+        const wfMap = this._loadWorkflows();
+        const wfRules = wfMap[wfKey]?.rules;
+        return Boolean(wfRules && Object.prototype.hasOwnProperty.call(wfRules, ruleId));
+    },
+    muteGlobal(item) {
+        if (!item?.id) {
+            return;
+        }
+        const globalMap = { ...this._loadGlobal() };
+        globalMap[item.id] = {
+            id: item.id,
+            title: item.title || item.id,
+            severity: item.severity || "info",
+            scope: item.scope || "env",
+            mutedAt: new Date().toISOString(),
+        };
+        this._saveGlobal(globalMap);
+    },
+    muteWorkflow(item, wfKey = getWorkflowContext().key, wfLabel = getWorkflowContext().label) {
+        if (!item?.id) {
+            return;
+        }
+        const wfMap = { ...this._loadWorkflows() };
+        const prev = wfMap[wfKey] || { label: wfLabel, rules: {} };
+        wfMap[wfKey] = {
+            label: wfLabel || prev.label || "Current Workflow",
+            rules: {
+                ...(prev.rules || {}),
+                [item.id]: {
+                    id: item.id,
+                    title: item.title || item.id,
+                    severity: item.severity || "info",
+                    scope: item.scope || "env",
+                    mutedAt: new Date().toISOString(),
+                },
+            },
+        };
+        this._saveWorkflows(wfMap);
+    },
+    unmuteGlobal(ruleId) {
+        const globalMap = { ...this._loadGlobal() };
+        delete globalMap[ruleId];
+        this._saveGlobal(globalMap);
+    },
+    unmuteWorkflow(ruleId, wfKey = getWorkflowContext().key) {
+        const wfMap = { ...this._loadWorkflows() };
+        const entry = wfMap[wfKey];
+        if (!entry?.rules) {
+            return;
+        }
+        const nextRules = { ...entry.rules };
+        delete nextRules[ruleId];
+        if (Object.keys(nextRules).length === 0) {
+            delete wfMap[wfKey];
+        } else {
+            wfMap[wfKey] = { ...entry, rules: nextRules };
+        }
+        this._saveWorkflows(wfMap);
+    },
+    resetWorkflow(wfKey = getWorkflowContext().key) {
+        const wfMap = { ...this._loadWorkflows() };
+        delete wfMap[wfKey];
+        this._saveWorkflows(wfMap);
+    },
+    resetGlobal() {
+        this._saveGlobal({});
+    },
+    resetAll() {
+        this._saveGlobal({});
+        this._saveWorkflows({});
+    },
+    listIgnored(wfKey = getWorkflowContext().key) {
+        const globalList = Object.values(this._loadGlobal());
+        const wfEntry = this._loadWorkflows()[wfKey];
+        const workflowList = Object.values(wfEntry?.rules || {});
+        return {
+            global: globalList,
+            workflow: workflowList,
+            totalCount: globalList.length + workflowList.length,
+        };
+    },
+};
+
+function filterActiveItems(items, wfKey = getWorkflowContext().key) {
+    if (!Array.isArray(items)) {
+        return [];
+    }
+    return items.filter((item) => !MuteStore.isMuted(item?.id, wfKey));
+}
 
 function apiFetch(path, options = {}) {
     if (api && typeof api.fetchApi === "function") {
@@ -101,6 +266,9 @@ class AdvisorModal {
     constructor() {
         this.overlay = null;
         this.body = null;
+        this.ignoredToggleBtn = null;
+        this.showIgnoredPanel = false;
+        this.lastSnap = null;
         this.onSnapshotChange = null;
     }
 
@@ -171,6 +339,13 @@ class AdvisorModal {
         actions.appendChild(makeBtn("Refresh", () => this.refresh()));
         actions.appendChild(makeBtn("Reload JSON", () => this.reloadRules()));
         actions.appendChild(makeBtn("Clear Alerts", () => this.clearAlerts()));
+        this.ignoredToggleBtn = makeBtn("Ignored (0)", () => {
+            this.showIgnoredPanel = !this.showIgnoredPanel;
+            if (this.lastSnap) {
+                this.render(this.lastSnap);
+            }
+        });
+        actions.appendChild(this.ignoredToggleBtn);
         actions.appendChild(makeBtn("Close", () => this.close()));
         header.appendChild(actions);
 
@@ -236,8 +411,22 @@ class AdvisorModal {
         if (!this.body) {
             return;
         }
+        this.lastSnap = snap;
+        const wfCtx = getWorkflowContext();
+        const ignoredState = MuteStore.listIgnored(wfCtx.key);
+        if (this.ignoredToggleBtn) {
+            this.ignoredToggleBtn.textContent = `Ignored (${ignoredState.totalCount})`;
+            this.ignoredToggleBtn.style.borderColor = this.showIgnoredPanel ? "#4da3ff" : "#444a57";
+            this.ignoredToggleBtn.style.background = this.showIgnoredPanel ? "#1d2f44" : "#2a2e38";
+        }
+
         this.body.replaceChildren();
         const env = snap.env || {};
+
+        const rerenderAndNotify = () => {
+            this.render(snap);
+            this.onSnapshotChange?.(snap);
+        };
 
         const summaryBox = el("div", {
             background: "#23262f",
@@ -282,9 +471,145 @@ class AdvisorModal {
         );
         this.body.appendChild(summaryBox);
 
-        const appendSection = (heading, items, emptyText) => {
-            this.body.appendChild(el("div", { fontWeight: "600", fontSize: "13px" }, heading));
-            if (!items || items.length === 0) {
+        if (this.showIgnoredPanel) {
+            const ignoredBox = el("div", {
+                background: "#161920",
+                border: "1px solid #3c4658",
+                borderRadius: "8px",
+                padding: "10px 12px",
+                fontSize: "12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+            });
+            const makeActionBtn = (label, onClick, style = {}) => {
+                const btn = el("button", {
+                    padding: "3px 8px",
+                    borderRadius: "5px",
+                    border: "1px solid #444a57",
+                    background: "#262b36",
+                    color: "#e6e8ee",
+                    cursor: "pointer",
+                    fontSize: "11px",
+                    ...style,
+                }, label);
+                btn.addEventListener("click", onClick);
+                return btn;
+            };
+
+            const panelHeader = el("div", {
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                flexWrap: "wrap",
+            });
+            panelHeader.appendChild(
+                el("strong", { fontSize: "12px", color: "#d6ebff" }, "Ignored Advisory Types")
+            );
+            const panelActions = el("div", { display: "flex", gap: "6px" });
+            panelActions.appendChild(
+                makeActionBtn("Reset All to Default", () => {
+                    MuteStore.resetAll();
+                    rerenderAndNotify();
+                }, { borderColor: "#664949", background: "#352225" })
+            );
+            panelActions.appendChild(
+                makeActionBtn("Done", () => {
+                    this.showIgnoredPanel = false;
+                    rerenderAndNotify();
+                })
+            );
+            panelHeader.appendChild(panelActions);
+            ignoredBox.appendChild(panelHeader);
+
+            const renderIgnoreGroup = (groupTitle, items, onClearGroup, onRestoreItem) => {
+                const groupHeader = el("div", {
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    fontSize: "11px",
+                    color: "#b9c0ce",
+                    marginTop: "2px",
+                });
+                groupHeader.appendChild(el("span", { fontWeight: "600" }, `${groupTitle} (${items.length})`));
+                if (items.length > 0) {
+                    groupHeader.appendChild(makeActionBtn("Clear", onClearGroup));
+                }
+                ignoredBox.appendChild(groupHeader);
+
+                if (items.length === 0) {
+                    ignoredBox.appendChild(
+                        el("div", { fontSize: "11px", color: "#767e8f" }, "None ignored.")
+                    );
+                    return;
+                }
+                for (const entry of items) {
+                    const row = el("div", {
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        background: "#20242e",
+                        border: "1px solid #2f3545",
+                        borderRadius: "6px",
+                        padding: "5px 8px",
+                    });
+                    const info = el("div", {
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "2px",
+                        minWidth: "0",
+                    });
+                    info.appendChild(el("span", { color: "#e6e8ee", fontSize: "11px" }, entry.title || entry.id));
+                    info.appendChild(
+                        el("code", { color: "#8e96a6", fontSize: "10px" }, entry.id)
+                    );
+                    row.appendChild(info);
+                    row.appendChild(
+                        makeActionBtn("Restore", () => onRestoreItem(entry.id), {
+                            flexShrink: "0",
+                            borderColor: "#3f5d7d",
+                            background: "#1b2e43",
+                        })
+                    );
+                    ignoredBox.appendChild(row);
+                }
+            };
+
+            renderIgnoreGroup(
+                `This Workflow (${wfCtx.label})`,
+                ignoredState.workflow,
+                () => {
+                    MuteStore.resetWorkflow(wfCtx.key);
+                    rerenderAndNotify();
+                },
+                (ruleId) => {
+                    MuteStore.unmuteWorkflow(ruleId, wfCtx.key);
+                    rerenderAndNotify();
+                }
+            );
+            renderIgnoreGroup(
+                "Global (All Workflows)",
+                ignoredState.global,
+                () => {
+                    MuteStore.resetGlobal();
+                    rerenderAndNotify();
+                },
+                (ruleId) => {
+                    MuteStore.unmuteGlobal(ruleId);
+                    rerenderAndNotify();
+                }
+            );
+            this.body.appendChild(ignoredBox);
+        }
+
+        const appendSection = (heading, rawItems, emptyText) => {
+            const items = filterActiveItems(rawItems, wfCtx.key);
+            const hiddenCount = Array.isArray(rawItems) ? rawItems.length - items.length : 0;
+            const headingLabel = hiddenCount > 0 ? `${heading} (${hiddenCount} ignored)` : heading;
+            this.body.appendChild(el("div", { fontWeight: "600", fontSize: "13px" }, headingLabel));
+            if (items.length === 0) {
                 this.body.appendChild(el("div", { fontSize: "12px", color: "#8e96a6" }, emptyText));
                 return;
             }
@@ -371,6 +696,49 @@ class AdvisorModal {
                 }
 
                 card.appendChild(el("div", { color: "#e6e8ee", lineHeight: "1.45" }, item.tip || ""));
+                if (item.id) {
+                    const cardActions = el("div", {
+                        display: "flex",
+                        justifyContent: "flex-end",
+                        gap: "6px",
+                        marginTop: "7px",
+                    });
+                    const makeMuteBtn = (label, tooltip, onClick) => {
+                        const btn = el("button", {
+                            padding: "2px 8px",
+                            borderRadius: "4px",
+                            border: "1px solid rgba(255, 255, 255, 0.2)",
+                            background: "rgba(0, 0, 0, 0.24)",
+                            color: "#cfd5e2",
+                            cursor: "pointer",
+                            fontSize: "11px",
+                        }, label);
+                        btn.title = tooltip;
+                        btn.addEventListener("click", onClick);
+                        return btn;
+                    };
+                    cardActions.appendChild(
+                        makeMuteBtn(
+                            "Ignore in flow",
+                            `Hide all '${item.id}' advisories in this workflow`,
+                            () => {
+                                MuteStore.muteWorkflow(item, wfCtx.key, wfCtx.label);
+                                rerenderAndNotify();
+                            }
+                        )
+                    );
+                    cardActions.appendChild(
+                        makeMuteBtn(
+                            "Ignore globally",
+                            `Hide all '${item.id}' advisories across all workflows`,
+                            () => {
+                                MuteStore.muteGlobal(item);
+                                rerenderAndNotify();
+                            }
+                        )
+                    );
+                    card.appendChild(cardActions);
+                }
                 this.body.appendChild(card);
             }
         };
@@ -383,11 +751,12 @@ class AdvisorModal {
 
 async function mountBadge(modal) {
     const labelFor = (snap) => {
-        const items = [
+        const wfKey = getWorkflowContext().key;
+        const items = filterActiveItems([
             ...(snap?.advisories || []),
             ...(snap?.workflow_advisories || []),
             ...(snap?.runtime_alerts || []),
-        ];
+        ], wfKey);
         const important = items.filter((i) => i.severity === "error" || i.severity === "warn");
         return important.length > 0 ? `XPU Advisor (${important.length})` : "XPU Advisor";
     };
@@ -449,7 +818,8 @@ app.registerExtension({
             if (!alert) {
                 return;
             }
-            if (alert.toast) {
+            const wfKey = getWorkflowContext().key;
+            if (alert.toast && !MuteStore.isMuted(alert.id, wfKey)) {
                 pushToast(alert);
             }
             if (latestSnap) {
@@ -472,9 +842,10 @@ app.registerExtension({
                 const snap = await resp.json();
                 latestSnap = snap;
                 updateBadge(snap);
+                const wfKey = getWorkflowContext().key;
                 for (const item of [...(snap.advisories || []), ...(snap.workflow_advisories || [])]) {
-                    const toastKey = `${item.id}:${item.node_id || ""}`;
-                    if (item.toast && !seenEnvToasts.has(toastKey)) {
+                    const toastKey = `${wfKey}:${item.id}:${item.node_id || ""}`;
+                    if (item.toast && !MuteStore.isMuted(item.id, wfKey) && !seenEnvToasts.has(toastKey)) {
                         seenEnvToasts.add(toastKey);
                         pushToast(item);
                     }

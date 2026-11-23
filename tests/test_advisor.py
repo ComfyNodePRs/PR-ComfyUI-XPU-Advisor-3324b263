@@ -305,6 +305,7 @@ class AdvisorRulesTest(unittest.TestCase):
         self.assertNotIn(("wf_gguf_loader", "227"), by_rule_node)
         self.assertIn(("wf_onnx_cuda_provider", "328"), by_rule_node)
         self.assertIn(("wf_node_device_cuda", "324"), by_rule_node)
+        self.assertEqual(by_rule_node[("wf_node_device_cuda", "324")]["target_object"], "sam2.1_hiera_base_plus.safetensors")
         self.assertEqual(
             by_rule_node[("wf_gguf_loader", "226")]["target_object"],
             "Wan2.2-I2V-A14B-HighNoise-Q3_K_S.gguf",
@@ -312,6 +313,47 @@ class AdvisorRulesTest(unittest.TestCase):
         self.assertFalse(by_rule_node[("wf_gguf_loader", "226")]["toast"])
         self.assertIn(".safetensors", by_rule_node[("wf_gguf_loader", "226")]["tip"])
         self.assertIn("int8_convrot", by_rule_node[("wf_gguf_loader", "226")]["tip"])
+
+    def test_generic_cuda_device_and_attention_without_prompt_false_positives(self):
+        wf = {
+            "prompt": {
+                "1": {
+                    "class_type": "CLIPTextEncode",
+                    "inputs": {"text": "cuda"},
+                },
+                "2": {
+                    "class_type": "AnyThirdPartyCustomNode",
+                    "inputs": {"device": "cuda:0", "precision": "fp16"},
+                },
+                "3": {
+                    "class_type": "CustomFlashAttentionPatch",
+                    "inputs": {"mode": "enabled"},
+                },
+            }
+        }
+        findings = evaluate_workflow(wf, _base_env(), self.rules)
+        by_rule_node = {(f["id"], f["node_id"]): f for f in findings}
+        # Prompt nodes must never trigger CUDA device warnings even when text == "cuda".
+        self.assertNotIn(("wf_node_device_cuda", "1"), by_rule_node)
+        # Arbitrary non-prompt nodes with cuda / cuda:0 device widgets are caught.
+        self.assertIn(("wf_node_device_cuda", "2"), by_rule_node)
+        self.assertEqual(by_rule_node[("wf_node_device_cuda", "2")]["target_object"], "cuda:0")
+        self.assertFalse(by_rule_node[("wf_node_device_cuda", "2")]["toast"])
+        # Generic CUDA-only node classes are flagged passively without toasts.
+        self.assertIn(("wf_cuda_only_node_class", "3"), by_rule_node)
+        self.assertFalse(by_rule_node[("wf_cuda_only_node_class", "3")]["toast"])
+
+    def test_generic_cuda_and_cpu_fallback_log_rules(self):
+        env = _base_env()
+        cuda_hits = match_log_message("AssertionError: CUDA is not available on this system", env, self.rules)
+        self.assertEqual([h["id"] for h in cuda_hits], ["log_cuda_only_runtime"])
+
+        cpu_hits = match_log_message("xformers is not available, falling back to CPU", env, self.rules)
+        self.assertEqual([h["id"] for h in cpu_hits], ["log_cpu_fallback_slow"])
+        self.assertFalse(cpu_hits[0]["toast"])
+
+        adapter_hits = match_log_message("[OmniXPU] third-party adapter Ref2VA-VSA skipped: mock failure", env, self.rules)
+        self.assertEqual([h["id"] for h in adapter_hits], ["log_omnixpu_fallback"])
 
     def test_workflow_fp8_loader_panel_tip_without_toast(self):
         wf = {
@@ -350,7 +392,7 @@ class AdvisorRulesTest(unittest.TestCase):
 
     def test_plain_language_rules_and_fp8_exclusive_group_intact(self):
         by_id = {r["id"]: r for r in self.rules}
-        self.assertEqual(len(self.rules), 34)
+        self.assertEqual(len(self.rules), 36)
         self.assertEqual(by_id["env_fp8_diffusion_loaded"].get("exclusive_group"), "fp8_quant")
         self.assertEqual(by_id["log_fp8_emulated_ops"].get("exclusive_group"), "fp8_quant")
 
